@@ -1,6 +1,6 @@
 [package]
 name = "seed-studio"
-version = "0.2.0"
+version = "0.3.0"
 description = "An open-source macOS studio for BytePlus image and video generation"
 license = "MIT"
 repository = "https://github.com/awsnasser/seed-studio"

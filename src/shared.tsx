@@ -2,6 +2,7 @@ import { createContext, useContext } from "react";
 import { assetUrl } from "./api";
 
 export type AppState = {
+  local: import("./components/LocalImages").LocalStatus;
   theme: "light" | "dark" | "system";
   providerMode: "modelark" | "mock";
   region: string;
@@ -22,7 +23,7 @@ export type AppState = {
 };
 export type ModelInfo = {
   key: string; label: string; kind: "chat" | "image" | "video"; candidateIds: string[]; resolvedId: string;
-  endpoint: string; status: string; options: any;
+  endpoint: string; status: string; options: any; local: boolean;
 };
 export type Project = { id: string; name: string; instructions: string; assetCount: number; threadCount: number };
 export type Shell = {
@@ -40,10 +41,11 @@ export const ShellCtx = createContext<Shell>(null as any);
 export const useShell = () => useContext(ShellCtx);
 
 export const STATUS_LABEL: Record<string, string> = {
-  unchecked: "Not checked", visible: "Listed", tried: "Working", needs_activation: "No access", not_visible: "Not listed",
+  installed: "Ready", setup: "Setup needed", unchecked: "Not checked", visible: "Listed", tried: "Working", needs_activation: "No access", not_visible: "Not listed",
 };
 
 export function ProviderBadge({ provider }: { provider?: string | null }) {
+  if (provider === "local") return <span className="badge ok">On this Mac</span>;
   if (provider !== "mock") return null;
   return <span className="badge sim" title="Produced by the local simulation provider, not by BytePlus">Simulation</span>;
 }
@@ -66,7 +68,7 @@ export function planSummary(plan: any): string {
 }
 export const requests = (count: number) => n(count, "request", "requests");
 
-export const SETTING_LABEL: Record<string, string> = { aspect: "Ratio", size: "Quality", output_format: "Format", background: "Background", optimize_prompt: "Prompt optimization" };
+export const SETTING_LABEL: Record<string, string> = { steps: "Sampling", aspect: "Ratio", size: "Quality", output_format: "Format", background: "Background", optimize_prompt: "Prompt optimization" };
 export const VALUE_LABEL: Record<string, string> = { auto: "Auto", opaque: "Opaque", transparent: "Transparent", standard: "Standard", fast: "Fast", png: "PNG", jpeg: "JPEG" };
 
 const PATHS: Record<string, string> = {

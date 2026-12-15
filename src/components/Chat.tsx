@@ -125,6 +125,7 @@ export default function ChatView({ project, onChanged }: { project: Project; onC
   const send = async () => {
     const text = draft.trim();
     if (!text || !threadId || busy || importing > 0) return;
+    if (mode === "image" && imageModel?.local && !app.local.ready) return openSettings();
     setBusy(true);
     setDraft("");
     try {
@@ -274,6 +275,8 @@ export default function ChatView({ project, onChanged }: { project: Project; onC
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
         </div>
         {mode === "video" && <VideoOptionsBar model={videoModel} opts={videoOpts} onChange={setVideoOpts} inputs={videoInputs} setInputs={setVideoInputs} />}
+        {mode === "image" && imageModel?.local && !app.local.ready &&
+          <button className="btn small" onClick={openSettings}>Set up Ideogram on this Mac</button>}
         {mode === "image" && <ImageOptionsBar model={imageModel} opts={imgOpts} onChange={setImgOpts} hasReference={!!editRef} />}
         <div className="composer-bar">
           <button className="round ghost" title="Attach files" aria-label="Attach files"

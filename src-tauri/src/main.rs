@@ -50,7 +50,8 @@ fn main() {
         })
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            let core = Core::open(dir, Arc::new(TauriEmitter(app.handle().clone())), Arc::new(KeychainStore), 25)?;
+            let mut core = Core::open(dir, Arc::new(TauriEmitter(app.handle().clone())), Arc::new(KeychainStore), 25)?;
+            core.local.resources = Some(app.path().resource_dir()?.join("local"));
             app.manage(Arc::new(core));
             Ok(())
         })

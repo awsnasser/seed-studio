@@ -3,6 +3,7 @@
 use crate::core::{new_id, now_ms, Core, ProviderSet};
 use crate::error::{AppError, Res};
 use crate::graph::{is_executable, Graph, Node};
+use crate::local;
 use crate::provider::{hex, ChatRequest, ErrKind, ImageRequest, ProviderError};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,8 @@ pub struct PlanItem {
     /// "image" or "text"
     pub kind: String,
     pub model_key: String,
+    #[serde(default)]
+    pub local: bool,
     pub model_label: String,
     pub model_id: String,
     /// "new" (a provider call), "reuse" (saved result still valid) or "blocked".
@@ -143,6 +146,7 @@ fn plan_in(core: &Core, project_id: &str, targets: &[String], force_new: bool) -
         let is_describe = node.kind == "describe";
         let model_key = node.data.get("modelKey").and_then(|v| v.as_str()).map(String::from)
             .unwrap_or_else(|| if is_image { core.image_model_key() } else { core.chat_model_key() });
+        let local = is_image && model_key == local::KEY;
         let mut reason: Option<String> = None;
         let mut block = |r: String| { if reason.is_none() { reason = Some(r); } };
         let model_label = core.catalog.model(&model_key).map(|m| m.label.clone()).unwrap_or_else(|| model_key.clone());
@@ -256,7 +260,8 @@ fn plan_in(core: &Core, project_id: &str, targets: &[String], force_new: bool) -
         let instructions = (!is_image && !is_describe).then(|| node.data.get("instructions").and_then(|v| v.as_str()).unwrap_or("").to_string());
 
         let fingerprint = hex(&Sha256::digest(serde_json::to_vec(&json!({
-            "kind": node.kind, "provider": provider, "region": region, "model": model_id,
+            "kind": node.kind, "provider": if local { "local" } else { &provider },
+            "region": if local { "mac" } else { &region }, "model": model_id,
             "text": text_component, "settings": settings, "refs": ref_components, "instructions": instructions,
         }))?));
         fps.insert(id.clone(), fingerprint.clone());
@@ -282,6 +287,11 @@ fn plan_in(core: &Core, project_id: &str, targets: &[String], force_new: bool) -
                 }
             }
         }
+        // Cached assets are still available if the on-device model was removed.
+        if local && action == "new" && !local::ready(core) {
+            reason = Some("Install Ideogram 4.6 Dev in Settings → Local images. No cloud fallback.".into());
+            action = "blocked".into();
+        }
         if action == "new" {
             fresh.insert(id.clone());
         }
@@ -289,7 +299,7 @@ fn plan_in(core: &Core, project_id: &str, targets: &[String], force_new: bool) -
         let late_camera = if final_prompt.is_none() { camera } else { None };
         items.push(PlanItem {
             node_id: id.clone(), title: title_of(node), kind: if is_image { "image".into() } else { "text".into() },
-            model_key, model_label, model_id, action, reason, fingerprint, final_prompt, text_from, instructions,
+            local, model_key, model_label, model_id, action, reason, fingerprint, final_prompt, text_from, instructions,
             camera: late_camera,
             pixel_size: if is_image { core.catalog.pixel_size(&model_key_for_size, &settings).map(|(w, h)| format!("{w}×{h}")) } else { None },
             refs, settings, deps, reuse_asset_id, reuse_text,
@@ -310,6 +320,9 @@ fn plan_in(core: &Core, project_id: &str, targets: &[String], force_new: bool) -
             if let RefSrc::Asset { asset_id } = r { *seen_refs.entry(asset_id.as_str()).or_default() += 1; }
         }
     }
+    let (provider, region) = if !items.is_empty() && items.iter().all(|i| i.local) {
+        ("local".into(), "mac".into())
+    } else { (provider, region) };
     Ok(Plan {
         id: new_id(), project_id: project_id.into(), revision: row.revision, targets: targets.to_vec(), force_new,
         provider, region,
@@ -352,9 +365,11 @@ fn finish_node(core: &Core, node_run: &str, status: &str, error: Option<&str>) {
     });
 }
 
-async fn run_item(core: &Core, set: &ProviderSet, plan: &Plan, item: &PlanItem, node_run: &str, prompt: &str,
-                  images: Vec<(String, Vec<u8>)>, parents: &[String]) -> Result<Out, ProviderError> {
+async fn run_item(core: &Core, set: Option<&ProviderSet>, plan: &Plan, item: &PlanItem, node_run: &str, prompt: &str,
+                  images: Vec<(String, Vec<u8>)>, parents: &[String], cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Out, ProviderError> {
+    let remote = || set.ok_or_else(|| ProviderError::new(ErrKind::Other, "Missing provider for this node"));
     if item.kind == "text" {
+        let set = remote()?;
         let mut messages = vec![];
         if let Some(i) = item.instructions.as_ref().filter(|s| !s.trim().is_empty()) {
             messages.push(json!({"role": "system", "content": i}));
@@ -381,9 +396,14 @@ async fn run_item(core: &Core, set: &ProviderSet, plan: &Plan, item: &PlanItem, 
         }).map_err(|e| ProviderError::new(ErrKind::Other, e.message))?;
         return Ok(Out { asset: None, text: Some(text) });
     }
-    let req = ImageRequest { model: item.model_id.clone(), prompt: prompt.to_string(), settings: core.catalog.wire_settings(&item.model_key, &item.settings), images };
-    let result = set.image.generate(req).await?;
-    // Paid call succeeded: from here on, failures are local and must not trigger a resend.
+    let req = ImageRequest { model: item.model_id.clone(), prompt: prompt.to_string(), images,
+        settings: if item.local { item.settings.clone() } else { core.catalog.wire_settings(&item.model_key, &item.settings) } };
+    let result = if item.local {
+        local::render(core, &plan.id, req, cancel).await.map_err(|e| ProviderError::new(ErrKind::Other, e.message))?
+    } else {
+        remote()?.image.generate(req).await?
+    };
+    // The image was generated. A save failure must not trigger a resend.
     let local = |e: AppError| ProviderError::new(ErrKind::Other, format!("The result arrived but could not be saved: {}", e.message));
     let file = core.write_asset_file(&plan.project_id, &result.bytes).map_err(local)?;
     core.db(|c| {
@@ -391,7 +411,7 @@ async fn run_item(core: &Core, set: &ProviderSet, plan: &Plan, item: &PlanItem, 
         tx.execute("INSERT INTO assets(id,project_id,kind,rel_path,mime,width,height,sha256,title,provider,region,model_id,prompt,settings_json,node_id,node_run_id,created_at)
                     VALUES(?1,?2,'generated',?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
             params![file.id, plan.project_id, file.rel_path, file.mime, file.width, file.height, file.sha, item.title,
-                    set.name, set.region, result.model, prompt, Value::Object(item.settings.clone()).to_string(), item.node_id, node_run, now_ms()])?;
+                    if item.local { "local" } else { &plan.provider }, if item.local { "mac" } else { &plan.region }, result.model, prompt, Value::Object(item.settings.clone()).to_string(), item.node_id, node_run, now_ms()])?;
         for (i, p) in parents.iter().enumerate() {
             tx.execute("INSERT INTO asset_inputs(asset_id,input_asset_id,ord) VALUES(?1,?2,?3)", params![file.id, p, i as i64])?;
         }
@@ -433,10 +453,15 @@ pub async fn execute(core: &Core, plan_id: &str, thread_id: Option<String>) -> R
         return Err(AppError::new("plan_blocked", format!("«{}»: {}", first.title, first.reason.clone().unwrap_or_default()))
             .with(json!({"nodeId": first.node_id})));
     }
-    let set = match core.providers() {
-        Ok(s) => s,
-        Err(e) => { set_run_status(core, plan_id, "failed"); return Err(e); }
-    };
+    // Resolve credentials only for new non-local work. Never send a local prompt
+    // or its references to ModelArk, even after an MLX error.
+    let set = if stored.items.iter().any(|i| i.action == "new" && !i.local) {
+        match core.providers() {
+            Ok(s) if s.name == stored.provider && s.region == stored.region => Some(s),
+            Ok(_) => { set_run_status(core, plan_id, "stale"); return Err(AppError::new("stale", "Provider changed. Review the plan again.")); }
+            Err(e) => { set_run_status(core, plan_id, "failed"); return Err(e); }
+        }
+    } else { None };
     let cancel = core.cancel_flag(plan_id);
     let mut outputs: HashMap<String, Out> = HashMap::new();
     let mut bad: HashSet<String> = HashSet::new();
@@ -458,7 +483,8 @@ pub async fn execute(core: &Core, plan_id: &str, thread_id: Option<String>) -> R
         let insert = |status: &str, prompt: &str, error: Option<&str>| core.db(|c| {
             c.execute("INSERT INTO node_runs(id,run_id,project_id,node_id,kind,status,fingerprint,provider,region,model_id,final_prompt,settings_json,error,started_at,finished_at)
                        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-                params![node_run, plan_id, project_id, item.node_id, item.kind, status, item.fingerprint, set.name, set.region, item.model_id,
+                params![node_run, plan_id, project_id, item.node_id, item.kind, status, item.fingerprint,
+                        if item.local { "local" } else { &stored.provider }, if item.local { "mac" } else { &stored.region }, item.model_id,
                         prompt, Value::Object(item.settings.clone()).to_string(), error, now_ms(), error.map(|_| now_ms())])?;
             Ok(())
         });
@@ -507,19 +533,21 @@ pub async fn execute(core: &Core, plan_id: &str, thread_id: Option<String>) -> R
         // Record the attempt before anything is sent.
         insert("sending", &prompt, None)?;
         core.emit("run-update", json!({"projectId": project_id, "runId": plan_id, "nodeId": item.node_id, "status": "sending"}));
-        match run_item(core, &set, &stored, item, &node_run, &prompt, images, &parents).await {
+        match run_item(core, set.as_ref(), &stored, item, &node_run, &prompt, images, &parents, cancel.clone()).await {
             Ok(out) => {
-                core.mark_tried(&set, &item.model_id);
+                if let Some(s) = set.as_ref().filter(|_| !item.local) { core.mark_tried(s, &item.model_id); }
                 results.push(json!({"nodeId": item.node_id, "status": "succeeded", "assetId": out.asset}));
                 outputs.insert(item.node_id.clone(), out);
             }
             Err(e) => {
                 bad.insert(item.node_id.clone());
-                let status = if e.kind == ErrKind::Uncertain { "uncertain" } else { "failed" };
-                if e.kind == ErrKind::Activation {
-                    core.mark_needs_activation(&set, &item.model_id);
+                let status = if item.local && cancel.load(Ordering::SeqCst) {
+                    cancelled = true; "cancelled"
+                } else if e.kind == ErrKind::Uncertain { "uncertain" } else { "failed" };
+                if let Some(s) = set.as_ref().filter(|_| !item.local && e.kind == ErrKind::Activation) {
+                    core.mark_needs_activation(s, &item.model_id);
                 }
-                let msg = e.display(&set.region, &item.model_id);
+                let msg = if item.local { e.message } else { e.display(&stored.region, &item.model_id) };
                 finish_node(core, &node_run, status, Some(&msg));
                 results.push(json!({"nodeId": item.node_id, "status": status, "error": msg}));
             }
@@ -539,7 +567,7 @@ pub async fn execute(core: &Core, plan_id: &str, thread_id: Option<String>) -> R
         let model = stored.items.iter().rev().find(|i| i.kind == "image").map(|i| i.model_id.clone());
         core.db(|c| {
             c.execute("INSERT INTO messages(id,thread_id,role,content,status,model_id,provider,meta_json,created_at) VALUES(?1,?2,'assistant',?3,?4,?5,?6,?7,?8)",
-                params![new_id(), thread, content, if errors.is_empty() { "complete" } else { "error" }, model, set.name,
+                params![new_id(), thread, content, if errors.is_empty() { "complete" } else { "error" }, model, stored.provider,
                         json!({"kind": "run_result", "runId": plan_id, "assetIds": assets, "nodeIds": stored.targets}).to_string(), now_ms()])?;
             Ok(())
         })?;

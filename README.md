@@ -4,8 +4,8 @@
 
 <h1 align="center">Seed Studio</h1>
 
-<p align="center"><strong>Your creative workspace for Seedream and Seedance on Mac.</strong></p>
-<p align="center">Turn an idea into images, storyboards and video in one desktop app.<br>Bring your BytePlus ModelArk API key. Keep your projects on your Mac.</p>
+<p align="center"><strong>A Mac workspace for Ideogram, Seedream and Seedance.</strong></p>
+<p align="center">Turn an idea into images, storyboards and video in one desktop app.<br>Run Ideogram locally or use your own BytePlus ModelArk API key.</p>
 
 <p align="center">
   <a href="LICENSE">MIT licensed</a> ·
@@ -17,7 +17,15 @@
 
 Seed Studio brings ByteDance's Seed model family into a Mac workflow through **BytePlus ModelArk**, its international API service. Chat, reference images, a visual node canvas and generated video stay together inside each project.
 
-**The app is free and open source.** You can use, modify and share it under the MIT license. Live generation uses your own provider account and is billed by that provider. Local simulation lets you explore the workflow without an API key.
+**The app is free and open source.** You can use, modify and share it under the MIT license. BytePlus bills cloud generation to your provider account. The 0.3.0 source also includes an optional Apple Silicon image engine. After setup, Ideogram renders on your Mac without per-image API charges. The model has its own [licence](https://github.com/ideogram-oss/ideogram4.6/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL).
+
+### New in 0.3.0 · Local images (preview)
+
+1. Open **Settings → Local images** in the 0.3.0 desktop build. Review the agreement and usage policy, then choose **Install or resume**. Allow 11 GB of free space and use native Python 3.12 on Apple Silicon.
+2. Choose **Use as default** for new images, or select **Ideogram 4.6 Dev · Local** inside an existing image node. Your existing nodes keep their models.
+3. Generate from Image mode, Canvas or a storyboard. Use **Draft** (8 steps) to explore, then **Standard** (12 steps) at 1 MP or 2 MP. Connect up to four reference images in Canvas. Local images appear alongside other versions in your project.
+
+[Setup, privacy, troubleshooting and credits](docs/LOCAL-IMAGES.md)
 
 ![Seed Studio clean first launch](docs/assets/seed-studio-preview.jpg)
 
@@ -46,7 +54,7 @@ If your organisation already uses BytePlus ModelArk, use an API key approved by 
 
 ![Built for macOS with local project storage and API keys stored in macOS Keychain](docs/assets/feature-macos-privacy.jpg)
 
-Seed Studio is a desktop app built for macOS. It stores projects and media on your Mac and keeps API keys in macOS Keychain. When you use live generation, the app sends the prompts and selected media needed for the request to your provider. See [Download for Mac](#download-for-mac) for the current release's signing status.
+Seed Studio is a desktop app built for macOS. It stores projects and media on your Mac and keeps API keys in macOS Keychain. When you use cloud generation, the app sends the prompts and selected media needed for the request to your provider. See [Download for Mac](#download-for-mac) for the current release's signing status.
 
 ## What you can do
 
@@ -65,6 +73,8 @@ Seedance 2.5 supports draft-to-final workflows. Flash generates directly at its 
 ## Get started
 
 ### Download for Mac
+
+**The notarised 0.2.0 build below predates local generation.** For the 0.3.0 preview, [build the current source](#build-on-your-mac) or check [Releases](https://github.com/awsnasser/seed-studio/releases) for a newer package.
 
 [Download Seed Studio 0.2.0 for Apple silicon](https://github.com/awsnasser/seed-studio/releases/download/v0.2.0/Seed-Studio-0.2.0-Apple-Silicon-Notarized.zip). Double-click the ZIP in Finder, then drag **Seed Studio** into **Applications**.
 
@@ -111,12 +121,12 @@ The GitHub draft workflow currently produces ad-hoc builds. Check the installed 
 ### Connect your API key
 
 1. Use your organisation's approved BytePlus ModelArk API key if you have one, or create a ModelArk account and activate the models you want to use.
-2. In Seed Studio, open **Settings → Provider → BytePlus ModelArk**.
+2. In Seed Studio, open **Settings → BytePlus models → BytePlus ModelArk**.
 3. Choose the same region as your provider account.
 4. Enter your key in the app and click **Save & check**. The native app stores it in macOS Keychain.
 5. Use **Test** beside a chat model to verify access. That test sends a small, billable request. Image and video access is verified when you generate with those models.
 
-Use **Local simulation** in Settings to try the interface with sample results. The built-in connection targets BytePlus ModelArk. A key for another ByteDance platform may require a different API integration.
+Use **Local simulation** in Settings to try the interface with sample results. Simulation applies to BytePlus models. Ideogram always uses the local engine. The cloud connection targets BytePlus ModelArk. A key for another ByteDance platform may require a different API integration.
 
 The release contains no API keys, signed-in accounts, configured team server, saved projects or imported media. First launch opens an empty workspace. Create and name your own project, then connect your own provider account. Only the official BytePlus regions are preconfigured.
 
@@ -128,7 +138,7 @@ For a larger sequence, use the storyboard importer to create several shots, then
 
 ## Data and privacy
 
-Projects and media live in `~/Library/Application Support/com.seedstudio.desktop/`. API keys and optional team sign-in tokens use macOS Keychain. Prompts and selected media are sent to the provider when you request generation or use the assistant.
+Projects and media live in `~/Library/Application Support/com.seedstudio.desktop/`. API keys and optional team sign-in tokens use macOS Keychain. Local Ideogram renders stay on the Mac. Prompts and selected media are sent to the provider when you request cloud generation or use the cloud assistant.
 
 The request log records request metadata, statuses and reported usage. Provider error messages can contain request details, so review logs before sharing them. Back up your local application data before experimenting with development builds or migrations.
 
@@ -148,7 +158,7 @@ pnpm build
 cargo test --manifest-path src-tauri/Cargo.toml --locked --features devserver
 ```
 
-Tests use simulation or local mock servers. Provider credentials are supplied only through the application for manual testing.
+On Python 3.11 or later, run `python3 -B scripts/test-local.py` for the offline model installer and worker contract tests. Tests use simulation, local subprocess fixtures or local mock servers. Provider credentials are supplied only through the application for manual testing.
 
 For browser-based UI development, run `pnpm devserver` in one terminal and `pnpm dev` in another. This development bridge uses memory-only credentials and a separate `.devdata` folder. Stop it when you finish development.
 

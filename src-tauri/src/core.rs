@@ -71,6 +71,7 @@ pub struct Core {
     pub emitter: Arc<dyn Emitter>,
     pub secrets: Arc<dyn SecretStore>,
     pub catalog: Catalog,
+    pub local: crate::local::LocalEngine,
     pub cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub mock: Arc<MockProvider>,
     /// Tests only: point the real ModelArk client at a local fake server.
@@ -98,6 +99,7 @@ impl Core {
             emitter,
             secrets,
             catalog: Catalog::load(),
+            local: Default::default(),
             cancels: Mutex::new(HashMap::new()),
             mock: Arc::new(MockProvider { delay_ms: mock_delay_ms, ..Default::default() }),
             base_override: Mutex::new(None),
@@ -141,6 +143,7 @@ impl Core {
     /// endpoint id, else a candidate seen in this region's account, else the documented id.
     pub fn resolve_model_id(&self, key: &str) -> Res<String> {
         let model = self.catalog.model(key).ok_or_else(|| AppError::new("unknown_model", format!("Unknown model: {key}")))?;
+        if key == crate::local::KEY { return Ok(crate::local::MODEL.into()); }
         // A gateway that refuses endpoint ids gets the documented model id instead.
         let endpoints_ok = self.gateway()["acceptsEndpointIds"].as_bool().unwrap_or(true);
         if let Some(ep) = self.setting(&format!("endpoint:{key}")).filter(|s| endpoints_ok && !s.trim().is_empty()) {

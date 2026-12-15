@@ -72,13 +72,16 @@ fn app_state(core: &Core) -> Res<Value> {
         let rows = st.query_map([&region], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
         Ok(rows)
     })?;
+    let local = crate::local::status(core);
     let models: Vec<Value> = core.catalog.models.iter().map(|m| {
         let resolved = core.resolve_model_id(&m.key).unwrap_or_default();
         json!({
             "key": m.key, "label": m.label, "kind": m.kind, "candidateIds": m.candidate_ids,
             "resolvedId": resolved,
             "endpoint": core.setting(&format!("endpoint:{}", m.key)).unwrap_or_default(),
-            "status": statuses.get(&resolved).cloned().unwrap_or_else(|| "unchecked".into()),
+            "local": m.key == crate::local::KEY,
+            "status": if m.key == crate::local::KEY { String::from(if local["ready"] == true { "installed" } else { "setup" }) }
+                else { statuses.get(&resolved).cloned().unwrap_or_else(|| "unchecked".into()) },
             "options": core.catalog.options(&m.key),
         })
     }).collect();
@@ -86,6 +89,7 @@ fn app_state(core: &Core) -> Res<Value> {
     Ok(json!({
         "theme": core.setting("theme").unwrap_or_else(|| "system".into()),
         "providerMode": core.provider_mode(),
+        "local": local,
         "region": region,
         "regions": core.catalog.regions,
         "gateway": core.gateway(),
@@ -118,7 +122,7 @@ fn set_setting(core: &Core, key: &str, value: &str) -> Res<()> {
         "price_video_per_m" | "price_image_each" => value.is_empty() || value.parse::<f64>().map(|p| (0.0..=100_000.0).contains(&p)).unwrap_or(false),
         // The owner's declaration that reference images are AI-generated, per gateway connection.
         k if k.starts_with("library_upload:") => core.catalog.raw["gateways"][&k[15..]]["assetsUrl"].is_string() && ["0", "1"].contains(&value),
-        k if k.starts_with("endpoint:") => core.catalog.model(&k[9..]).is_some() && value.len() <= 128
+        k if k.starts_with("endpoint:") => &k[9..] != crate::local::KEY && core.catalog.model(&k[9..]).is_some() && value.len() <= 128
             && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c)),
         _ => false,
     };
@@ -523,7 +527,7 @@ fn gen_stats(core: &Core, project_id: &str) -> Res<Value> {
             Ok((total, n))
         };
         let (vt, vn) = sum("SELECT usage_json FROM videos WHERE project_id=?1 AND status='succeeded' AND provider!='mock'")?;
-        let (it, inn) = sum("SELECT usage_json FROM node_runs WHERE project_id=?1 AND kind='image' AND status='succeeded' AND provider!='mock' AND usage_json IS NOT NULL")?;
+        let (it, inn) = sum("SELECT usage_json FROM node_runs WHERE project_id=?1 AND kind='image' AND status='succeeded' AND provider='modelark' AND usage_json IS NOT NULL")?;
         Ok(json!({
             "video": video,
             "image": {"n": secs.len(), "secs": median(secs), "slowest": slowest_image, "tokens": median(toks), "by": image_by},
@@ -547,6 +551,7 @@ async fn check_connection(core: &Core) -> Res<Value> {
     let ids = set.chat.list_models().await.map_err(|e| e.to_app(&set.region, "GET /models"))?;
     core.db(|c| {
         for m in &core.catalog.models {
+            if m.key == crate::local::KEY { continue; }
             for id in &m.candidate_ids {
                 let status = if ids.contains(id) { "visible" } else { "not_visible" };
                 c.execute("INSERT INTO model_status(region,model_id,status,checked_at) VALUES(?1,?2,?3,?4)
@@ -604,6 +609,10 @@ pub async fn dispatch(core: &Core, cmd: &str, args: Value) -> Res<Value> {
         "api_log_list" => core.db(|c| crate::apilog::list(c, args["paidOnly"].as_bool().unwrap_or(false), args["limit"].as_i64().unwrap_or(200), args["offset"].as_i64().unwrap_or(0))),
         "api_log_export" => api_log_export(core),
         "app_state" => app_state(core),
+        "local_status" => Ok(crate::local::status(core)),
+        "local_terms" if core.local.resources.is_some() => crate::local::show_terms(args["policy"] == true),
+        "local_install" => crate::local::install(core, args["accepted"] == true).await,
+        "local_cancel" => { crate::local::stop_setup(core); Ok(Value::Null) }
         "setting_set" => {
             set_setting(core, &s(&args, "key")?, &s(&args, "value")?)?;
             app_state(core)

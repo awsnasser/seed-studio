@@ -13,12 +13,12 @@ export function AspectIcon({ ratio, size = 18 }: { ratio: string; size?: number 
   );
 }
 
-export function AspectPicker({ value, options, onChange }: { value: string; options: string[]; onChange: (v: string) => void }) {
+export function AspectPicker({ value, options, onChange, local }: { value: string; options: string[]; local?: boolean; onChange: (v: string) => void }) {
   return (
     <div className="aspect-picker" role="radiogroup" aria-label="Aspect ratio">
       {options.map((o) => (
         <button key={o} role="radio" aria-checked={value === o} className={`aspect ${value === o ? "on" : ""}`} onClick={() => onChange(o)}
-          title={o === "auto" ? "Auto — the model decides the shape from your prompt" : `${o} — sent as explicit pixels`}>
+          title={local ? (o === "auto" ? "Use the first reference ratio, or square for a new image" : o) : o === "auto" ? "Auto — the model decides the shape from your prompt" : `${o} — sent as explicit pixels`}>
           <AspectIcon ratio={o} />
           <span>{o === "auto" ? "Auto" : o}</span>
         </button>
@@ -27,14 +27,14 @@ export function AspectPicker({ value, options, onChange }: { value: string; opti
   );
 }
 
-export type ImgOpts = { aspect?: string; size?: string; output_format?: string; background?: string };
+export type ImgOpts = { steps?: string; aspect?: string; size?: string; output_format?: string; background?: string };
 
 /** Keep only the options the chosen model actually offers; fill the rest from its defaults. */
 export function settingsFor(model: any, opts: ImgOpts): Record<string, string> {
   const fields = model?.options?.fields ?? {};
   const defaults = model?.options?.defaults ?? {};
   const out: Record<string, string> = {};
-  for (const k of ["size", "output_format", "background"] as const) {
+  for (const k of ["size", "output_format", "background", "steps"] as const) {
     const allowed: string[] | null = fields[k];
     if (!allowed) continue;
     const want = opts[k];
@@ -55,7 +55,7 @@ export function ImageOptionsBar({ model, opts, onChange, hasReference }: { model
     <div className="img-options">
       <div className="opt-group">
         <span className="opt-label">Ratio</span>
-        <AspectPicker value={opts.aspect ?? "auto"} options={fields.aspect ?? ["auto"]} onChange={(aspect) => set({ aspect })} />
+        <AspectPicker local={model?.local} value={opts.aspect ?? "auto"} options={fields.aspect ?? ["auto"]} onChange={(aspect) => set({ aspect })} />
       </div>
       <div className="opt-row">
         {fields.size && (
@@ -66,7 +66,16 @@ export function ImageOptionsBar({ model, opts, onChange, hasReference }: { model
             </div>
           </div>
         )}
-        {fields.output_format && (
+        {fields.steps && (
+          <div className="opt-group">
+            <span className="opt-label">Sampling</span>
+            <div className="segmented small" role="radiogroup" aria-label="Sampling">
+              {fields.steps.map((s: string) => <button key={s} role="radio" aria-checked={eff.steps === s} className={eff.steps === s ? "on" : ""}
+                onClick={() => set({ steps: s })}>{s === "draft" ? "Draft · 8" : "Standard · 12"}</button>)}
+            </div>
+          </div>
+        )}
+        {fields.output_format && !model?.local && (
           <div className="opt-group">
             <span className="opt-label">Format</span>
             <div className="segmented small" role="radiogroup" aria-label="Format">

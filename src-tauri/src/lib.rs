@@ -14,6 +14,7 @@ pub mod error;
 pub mod graph;
 pub mod library;
 pub mod look;
+pub mod local;
 pub mod provider;
 pub mod secrets;
 pub mod voice;

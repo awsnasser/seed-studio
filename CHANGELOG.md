@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 · 2026-12-15
+
+- Add optional Ideogram 4.6 Dev image generation and editing on Apple Silicon using MLX Q4. The desktop app manages its own worker and downloads verified model files separately after acceptance.
+- Choose the image model directly on Canvas, in Image mode and in storyboard settings. Keep existing Seedream and Seedance workflows and project data.
+- Show local progress, support cancellation, preserve versions and reference order, and exclude local images from BytePlus costs.
+- Review mixed local and cloud image plans before running. Local failures never start a cloud retry.
+- Preview status. The automated tests use fixtures. A full model render on a supported Mac is still required for hardware validation.
+
 
 - Include the Seedream, visual canvas and Seedance feature cards in the app's offline Features gallery.
 - Explicitly sign the entire macOS app bundle during packaging and verify its signature in the release workflow.

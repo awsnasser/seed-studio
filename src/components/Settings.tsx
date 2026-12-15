@@ -1,3 +1,4 @@
+import { LocalImages } from "./LocalImages";
 import { TeamSettings } from "./Team";
 import { ApiLogSettings } from "./ApiLog";
 import { useState } from "react";
@@ -78,13 +79,15 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
           </div>
         </section>
 
+        <LocalImages />
+
         <section>
-          <h3>Provider</h3>
+          <h3>BytePlus models</h3>
           <div className="segmented" role="radiogroup" aria-label="Provider">
             <button role="radio" aria-checked={live} className={live ? "on" : ""} onClick={() => set("provider_mode", "modelark")}>BytePlus ModelArk</button>
             <button role="radio" aria-checked={!live} className={!live ? "on" : ""} onClick={() => set("provider_mode", "mock")}>Local simulation</button>
           </div>
-          <p className="muted small">Simulation never touches the network and labels its results. The app never changes provider, region or model on its own after an error.</p>
+          <p className="muted small">Simulation replaces BytePlus requests with sample results. Ideogram always runs on this Mac, even in simulation. A failed local render never switches to the cloud.</p>
         </section>
 
         <section className={live ? "" : "dim"}>
@@ -171,7 +174,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
           <table className="models">
             <thead><tr><th>Model</th><th>ID sent</th><th>Status in {app.region}</th><th>Custom endpoint ID</th><th /></tr></thead>
             <tbody>
-              {app.models.map((m) => (
+              {app.models.filter((m) => !m.local).map((m) => (
                 <tr key={`${m.key}-${app.region}`}>
                   <td>{m.label}</td>
                   <td><span className="mono">{m.resolvedId}</span></td>

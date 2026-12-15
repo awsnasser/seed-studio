@@ -89,6 +89,7 @@ impl Catalog {
             "fields": {
                 "aspect": ASPECTS,
                 "size": m.controls["sizePresets"],
+                "steps": m.controls["steps"],
                 "output_format": m.controls["outputFormats"],
                 "background": if m.controls["background"].is_null() { Value::Null } else { m.controls["background"]["modes"].clone() },
                 "optimize_prompt": if opt.len() > 1 { json!(opt) } else { Value::Null },
@@ -103,6 +104,11 @@ impl Catalog {
     /// kept inside the model's documented total-pixel range. None = send the tier.
     pub fn pixel_size(&self, key: &str, settings: &Map<String, Value>) -> Option<(u32, u32)> {
         let aspect = settings.get("aspect")?.as_str()?;
+        if key == crate::local::KEY {
+            let tier = settings.get("size").and_then(|v| v.as_str()).unwrap_or("1 MP");
+            let dimensions = &self.model(key)?.controls["canvases"][tier][aspect];
+            return Some((dimensions[0].as_u64()? as u32, dimensions[1].as_u64()? as u32));
+        }
         let (a, b) = aspect.split_once(':')?;
         let ratio = a.parse::<f64>().ok()? / b.parse::<f64>().ok()?;
         let side: f64 = match settings.get("size").and_then(|v| v.as_str()).unwrap_or("2K") {
@@ -140,6 +146,7 @@ impl Catalog {
         let sizes = strs(&m.controls["sizePresets"]);
         let size = if sizes.iter().any(|x| x == "1.5K") { "1.5K".to_string() } else { sizes.first().cloned().unwrap_or_default() };
         s.insert("size".into(), json!(size));
+        if key == crate::local::KEY { s.insert("steps".into(), json!("standard")); }
         s.insert("output_format".into(), json!("png"));
         if self.background_modes(key).iter().any(|b| b == "opaque") {
             s.insert("background".into(), json!("opaque"));
@@ -155,6 +162,7 @@ impl Catalog {
             let val = v.as_str().ok_or_else(|| format!("The value of {k} must be a string"))?;
             let allowed = match k.as_str() {
                 "size" => strs(&m.controls["sizePresets"]),
+                "steps" => strs(&m.controls["steps"]),
                 "aspect" => ASPECTS.iter().map(|s| s.to_string()).collect(),
                 "output_format" => strs(&m.controls["outputFormats"]),
                 "background" => self.background_modes(key),

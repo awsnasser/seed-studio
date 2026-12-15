@@ -7,6 +7,7 @@ import {
 import { AppError, listen, rpc } from "../api";
 import { Icon, Project, ProviderBadge, SETTING_LABEL, STATUS_LABEL, Thumb, VALUE_LABEL, useShell } from "../shared";
 import { importImage, useAssets } from "./Gallery";
+import { useLocalProgress } from "./LocalImages";
 import { AspectPicker } from "./ImageOptions";
 import { ROLE_LABEL, VideoPlanDialog, useVideos } from "./Video";
 import { assetUrl } from "../api";
@@ -31,7 +32,7 @@ type CanvasState = {
   notes?: string[]; createdIds?: string[];
 };
 
-const KIND_LABEL: Record<string, string> = { prompt: "Prompt", imageAsset: "Reference image", seedText: "Rewrite with Seed", seedream: "Seedream", preview: "Result", seedance: "Seedance video", describe: "Describe image", audio: "Audio clip", note: "Note", group: "Group" };
+const KIND_LABEL: Record<string, string> = { prompt: "Prompt", imageAsset: "Reference image", seedText: "Rewrite with Seed", seedream: "Image generation", preview: "Result", seedance: "Seedance video", describe: "Describe image", audio: "Audio clip", note: "Note", group: "Group" };
 /** Colours for notes and groups, with what each usually means. */
 const COLORS: [string, string][] = [["gray", "To do"], ["amber", "In progress"], ["green", "Done"], ["red", "Needs fixing"], ["blue", "Info"], ["purple", "Idea"]];
 /** Size used for a node React Flow has not measured yet (it only measures what is on screen). */
@@ -145,12 +146,14 @@ function SeedreamNode({ data, selected }: NodeProps) {
       <div className="node-model">{d._modelLabel}</div>
       <div className="node-chips">{Object.entries(d.settings ?? {}).map(([k, v]) => <span key={k} className="chip">{VALUE_LABEL[v as string] ?? (v as string)}</span>)}</div>
       <p className={`node-prompt-text ${d._promptFrom ? "linked" : ""}`} dir="auto">{d._promptFrom ? `Prompt from “${d._promptFrom}”` : d.prompt || <i>Double-click to write the prompt</i>}</p>
-      {r?.status === "sending"
+      {r?.status === "sending" && r.provider === "local"
+        ? <div className="node-player running square"><span className="spinner" /> Rendering on this Mac</div>
+        : r?.status === "sending"
         ? <div className="node-player running square"><Progress start={r.startedAt ?? Date.now()} estimate={usual?.secs ?? stats.image.secs ?? 30} slowest={usual?.slowest ?? stats.image.slowest} label="Generating…" /></div>
         : r?.assetId ? <Thumb id={r.assetId} className="node-img" /> : <div className="node-player empty square"><Icon name="image" size={22} /><span>The image will appear here</span></div>}
       {r?.status && r.status !== "succeeded" && r.status !== "sending" && <div className={`node-status ${r.status}`}>{RUN_STATUS[r.status] ?? r.status}</div>}
-      {r?.status === "succeeded" && r.provider !== "mock" && cost.image(r.usage?.total_tokens) && <div className="node-cost">{cost.image(r.usage?.total_tokens)}</div>}
-      {r?.provider === "mock" && r?.assetId && <ProviderBadge provider="mock" />}
+      {r?.status === "succeeded" && r.provider === "modelark" && cost.image(r.usage?.total_tokens) && <div className="node-cost">{cost.image(r.usage?.total_tokens)}</div>}
+      {r?.assetId && <ProviderBadge provider={r.provider} />}
       <In id="prompt" type="text" top={44} label="prompt" /><In id="refs" type="image" top={72} label="refs" /><Out type="image" />
     </Shell_>
   );
@@ -551,7 +554,7 @@ function Inner({ project, focusNode }: { project: Project; focusNode?: string })
     return { x: Math.round(p.x - 110 + jitter), y: Math.round(p.y - 60 + jitter) };
   };
   const addNode = async (type: string, data: any = {}, at?: { x: number; y: number }) => {
-    const next = await patch([{ op: "addNode", type, position: at ?? center(), data: { title: KIND_LABEL[type], ...data } }], `Add ${KIND_LABEL[type]}`);
+    const next = await patch([{ op: "addNode", type, position: at ?? center(), data: { title: KIND_LABEL[type], ...(type === "seedream" ? { modelKey: app.imageModel } : {}), ...data } }], `Add ${KIND_LABEL[type]}`);
     const id = next?.createdIds?.[0];
     if (id) selectOnly(id);
   };
@@ -566,11 +569,15 @@ function Inner({ project, focusNode }: { project: Project; focusNode?: string })
    * said in one line, each node shows its own progress, and a bar offers to stop the rest.
    * The plan window is kept only for a plan that cannot run as it is, because it says what to fix.
    */
-  const [batch, setBatch] = useState<{ id: string; text: string } | null>(null);
+  const [batch, setBatch] = useState<{ id: string; text: string; local?: boolean } | null>(null);
+  const localJob = useLocalProgress(batch?.id ?? "");
   const startPlan = async (plan: any) => {
     const fresh = (plan.items as any[]).filter((i) => i.action === "new").length;
-    if (plan.blocked > 0 || plan.items.length === 0) return void (await reviewPlan(plan));
-    if (fresh > 1) {
+    const local = plan.items.some((i: any) => i.local);
+    const mixed = local && plan.items.some((i: any) => !i.local && i.action === "new");
+    if (mixed || plan.blocked > 0 || plan.items.length === 0) return void (await reviewPlan(plan));
+    if (local && fresh > 0) setBatch({ id: plan.id, text: "Starting Ideogram…", local: true });
+    else if (fresh > 1) {
       const parts = (plan.byModel as any[]).map((m) => `${m.count} × ${m.label}`);
       if (plan.newTexts) parts.push(`${plan.newTexts} text`);
       toast(`Started ${fresh} requests: ${parts.join(", ")}`);
@@ -768,7 +775,7 @@ function Inner({ project, focusNode }: { project: Project; focusNode?: string })
     if (!menu?.from) return;
     const id = `${type}-${Math.random().toString(36).slice(2, 10)}`;
     const next = await patch([
-      { op: "addNode", id, type, position: { x: menu.flow.x, y: menu.flow.y - 40 }, data: { title: KIND_LABEL[type], ...data } },
+      { op: "addNode", id, type, position: { x: menu.flow.x, y: menu.flow.y - 40 }, data: { title: KIND_LABEL[type], ...(type === "seedream" ? { modelKey: app.imageModel } : {}), ...data } },
       { op: "connect", source: menu.from.id, target: id, targetHandle },
     ], `Add ${KIND_LABEL[type]}`);
     if (next) setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === id })));
@@ -873,7 +880,7 @@ function Inner({ project, focusNode }: { project: Project; focusNode?: string })
                 menu.from.out === "text" ? (
                   <>
                     <span className="ctx-title">Use this text to…</span>
-                    <button role="menuitem" onClick={() => pick(() => void addConnected("seedream", "prompt"))}><Icon name="image" size={14} />Generate an image<small>Seedream, with this as its prompt</small></button>
+                    <button role="menuitem" onClick={() => pick(() => void addConnected("seedream", "prompt"))}><Icon name="image" size={14} />Generate an image<small>Use this as its prompt</small></button>
                     <button role="menuitem" onClick={() => pick(() => void addConnected("seedance", "prompt"))}><Icon name="film" size={14} />Generate a video<small>Seedance, with this as its prompt</small></button>
                     <button role="menuitem" onClick={() => pick(() => void addConnected("seedText", "prompt"))}><Icon name="chat" size={14} />Rewrite it<small>Seed improves or adapts the text</small></button>
                   </>
@@ -888,7 +895,7 @@ function Inner({ project, focusNode }: { project: Project; focusNode?: string })
                     <button role="menuitem" onClick={() => pick(() => void addConnected("seedance", "first"))}><Icon name="film" size={14} />Generate a video<small>Animate it: the video starts on this image</small></button>
                     <button role="menuitem" onClick={() => pick(() => void addConnected("seedance", "last"))}><Icon name="film" size={14} />Video that ends on it<small>Use it as the last frame</small></button>
                     <button role="menuitem" onClick={() => pick(() => void addConnected("seedance", "refs"))}><Icon name="film" size={14} />Video with it as a reference<small>Keeps a character, product or place</small></button>
-                    <button role="menuitem" onClick={() => pick(() => void addConnected("seedream", "refs"))}><Icon name="image" size={14} />Regenerate or edit the image<small>Seedream, with this image as reference</small></button>
+                    <button role="menuitem" onClick={() => pick(() => void addConnected("seedream", "refs"))}><Icon name="image" size={14} />Regenerate or edit the image<small>Use this image as reference</small></button>
                     <button role="menuitem" onClick={() => pick(() => void addConnected("describe", "image"))}><Icon name="chat" size={14} />Describe it<small>Seed writes a prompt from this image</small></button>
                     <button role="menuitem" onClick={() => pick(() => void addConnected("preview", "image"))}><Icon name="book" size={14} />Show it large<small>A result node to compare versions</small></button>
                   </>
@@ -944,8 +951,8 @@ function Inner({ project, focusNode }: { project: Project; focusNode?: string })
           )}
           {batch && (
             <div className="canvas-busy">
-              <span className="spinner" /> {batch.text}
-              <button className="btn small" onClick={() => void rpc("run_cancel", { runId: batch.id }).catch(() => {})} title="Stops the nodes that have not started; a request already sent is not refunded">Stop the rest</button>
+              <span className="spinner" /> {localJob?.message ?? batch.text}
+              <button className="btn small" onClick={() => void rpc("run_cancel", { runId: batch.id }).catch(() => {})} title="Stops the nodes that have not started; a request already sent is not refunded">{batch.local ? "Stop run" : "Stop the rest"}</button>
             </div>
           )}
           {importing && <div className="canvas-busy"><span className="spinner" /> {importing}</div>}
@@ -1036,7 +1043,7 @@ function Properties({ node, state, projectId, patch, run, notes, count, video, p
   node?: GNode; state: CanvasState; projectId: string; patch: (ops: any[], label: string) => Promise<CanvasState | null>;
   run: (ids: string[], force: boolean) => void; notes: string[]; count: number;
 }) {
-  const { app, toast, viewAsset } = useShell();
+  const { app, toast, viewAsset, openSettings } = useShell();
   const { library, refresh: refreshLibrary, add: addToLibrary, adding } = useContext(LibraryCtx);
   const { stats } = useContext(StatsCtx);
   const cost = useCost();
@@ -1164,26 +1171,36 @@ function Properties({ node, state, projectId, patch, run, notes, count, video, p
     body = (
       <>
         <PromptBox value={node.data.prompt ?? ""} linked={promptSrc ? promptSrc.data.title ?? "Prompt" : undefined} pending={pending} onCommit={(prompt) => set({ prompt }, "Edit prompt")} placeholder="Describe the image you want…" elements={elements} />
+        <label className="field"><span>Image model</span>
+          <select value={node.data.modelKey} onChange={(e) => set({ modelKey: e.target.value }, "Switch model")}>
+            {app.models.filter((m) => m.kind === "image").map((m) => <option key={m.key} value={m.key}>{m.label} · {STATUS_LABEL[m.status]}</option>)}
+          </select>
+        </label>
+        {model?.local && <div className="field-row">
+          <select aria-label="Local image size" value={settings.size} onChange={(e) => set({ settings: { size: e.target.value } })}>
+            {fields.size.map((v: string) => <option key={v}>{v}</option>)}
+          </select>
+          <select aria-label="Local sampling" value={settings.steps} onChange={(e) => set({ settings: { steps: e.target.value } })}>
+            <option value="standard">Standard · 12 steps</option><option value="draft">Draft · 8 steps</option>
+          </select>
+        </div>}
         {fields.aspect && (
           <div className="field"><span>Aspect ratio</span>
-            <AspectPicker value={settings.aspect ?? "auto"} options={fields.aspect} onChange={(a) => set({ settings: { aspect: a === "auto" ? null : a } }, "Aspect ratio")} />
+            <AspectPicker local={model?.local} value={settings.aspect ?? "auto"} options={fields.aspect} onChange={(a) => set({ settings: { aspect: a === "auto" ? null : a } }, "Aspect ratio")} />
           </div>
         )}
-        <button className="btn generate" disabled={result?.status === "sending"} onClick={() => afterSave(() => run([node.id], false))}><Icon name="play" size={15} />{result?.status === "sending" ? "Generating…" : "Generate image"}</button>
-        <div className="gen-note">1 request · {model?.label} · starts right away{stats.image.tokens ? ` · usually ${cost.image(stats.image.tokens)}, ≈ ${Math.round(stats.image.secs ?? 25)}s` : ""}</div>
+        {model?.local && !app.local.ready ? <button className="btn generate" onClick={openSettings}>Set up Ideogram</button> :
+        <button className="btn generate" disabled={result?.status === "sending"} onClick={() => afterSave(() => run([node.id], false))}><Icon name="play" size={15} />{result?.status === "sending" ? "Generating…" : "Generate image"}</button>}
+        {model?.local ? <div className="gen-note">On this Mac · PNG · Up to 4 references</div> :
+        <div className="gen-note">1 request · {model?.label} · starts right away{stats.image.tokens ? ` · usually ${cost.image(stats.image.tokens)}, ≈ ${Math.round(stats.image.secs ?? 25)}s` : ""}</div>}
         <div className="row">
           <button className="btn" onClick={() => afterSave(() => run([node.id], true))} disabled={!result?.assetId}>New version</button>
         </div>
         <details className="more">
           <summary>More options</summary>
-        <label className="field"><span>Model</span>
-          <select value={node.data.modelKey} onChange={(e) => set({ modelKey: e.target.value }, "Switch model")}>
-            {app.models.filter((m) => m.kind === "image").map((m) => <option key={m.key} value={m.key}>{m.label} — {STATUS_LABEL[m.status]}</option>)}
-          </select>
-        </label>
-        <div className="muted small">ID sent: <bdi dir="ltr" className="mono">{model?.resolvedId}</bdi></div>
+        {!model?.local && <div className="muted small">ID sent: <bdi dir="ltr" className="mono">{model?.resolvedId}</bdi></div>}
         {notes.length > 0 && <div className="notice"><b>Changed with the model:</b>{notes.map((n, i) => <div key={i}>{n}</div>)}</div>}
-        {Object.entries(fields).filter(([k, opts]) => opts && k !== "aspect").map(([k, opts]) => (
+        {Object.entries(fields).filter(([k, opts]) => opts && k !== "aspect" && !model?.local).map(([k, opts]) => (
           <label key={k} className="field inline"><span>{SETTING_LABEL[k] ?? k}</span>
             <select value={settings[k] ?? ""} onChange={(e) => set({ settings: { [k]: e.target.value || null } })}>
               {k === "optimize_prompt" && <option value="">Not set</option>}
@@ -1191,13 +1208,13 @@ function Properties({ node, state, projectId, patch, run, notes, count, video, p
             </select>
           </label>
         ))}
-        {!fields.background && <p className="muted small">This model has no background option; the field is not sent.</p>}
+        {!model?.local && !fields.background && <p className="muted small">This model has no background option; the field is not sent.</p>}
         {fields.background && needsAlpha && <p className="muted small">Transparency here needs exactly one PNG reference with an alpha channel, and PNG output.</p>}
         {fields.background && !needsAlpha && <p className="muted small">A transparent background requires PNG output.</p>}
 
         </details>
         <details className="more">
-          <summary>What will be sent</summary>
+          <summary>{model?.local ? "Local inputs" : "What will be sent"}</summary>
         <div className="send-preview">
           <div><b>Final prompt:</b> {promptSrc ? (promptSrc.type === "prompt" ? (promptSrc.data.text || <span className="warn">The prompt node is empty</span>) : "Output of the connected text node") : (node.data.prompt || <span className="warn">No prompt yet</span>)}</div>
           {node.data.camera && <div><b>Added to the prompt:</b> Camera and composition — frame the picture exactly like this, and take nothing else from it: {node.data.camera}</div>}
