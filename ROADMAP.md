@@ -10,6 +10,11 @@ We aim to release useful improvements every month. This is a living plan, and pr
 - [x] Refresh the app icon.
 - [x] Add automated Mac checks and a manual release workflow.
 
+## Local images preview
+
+- [x] Integrate the Ideogram 4.6 Dev MLX worker with Canvas, Image mode and storyboard generation.
+- [ ] Benchmark the complete download and render path on Apple Silicon at both resolutions.
+
 ## Next priorities
 
 - [ ] Improve first-run setup and model-access diagnostics.

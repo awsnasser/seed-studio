@@ -1,3 +1,4 @@
+import { useLocalProgress } from "./components/LocalImages";
 import { ProfileButton } from "./components/Team";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppError, assetUrl, rpc } from "./api";
@@ -154,9 +155,9 @@ export default function App() {
             </button>
             {/* Shown only when it matters: simulation (results are not real) or a missing key. A working connection stays quiet; it is in Settings. */}
             {(app.providerMode === "mock" || keyMissing) && (
-              <button className={`provider-pill ${app.providerMode} ${keyMissing ? "warn" : ""}`} onClick={() => setSettingsOpen(true)} title="Provider used for every request. Click to change.">
+              <button className={`provider-pill ${app.providerMode} ${keyMissing ? "warn" : ""}`} onClick={() => setSettingsOpen(true)} title="BytePlus provider. Local images are independent.">
                 <span className="dot" />
-                {app.providerMode === "mock" ? "Simulation · offline" : <>ModelArk · {app.region} · no key</>}
+                {app.providerMode === "mock" ? "BytePlus · simulation" : <>ModelArk · {app.region} · no key</>}
               </button>
             )}
             <ProfileButton onSettings={() => setSettingsOpen(true)} />
@@ -300,6 +301,9 @@ function PlanDialog({ request, onClose }: { request: { plan: any; threadId?: str
   const [notice, setNotice] = useState<string | null>(null);
   const [result, setResult] = useState<any>(null);
   const started = useRef(false);
+  const localJob = useLocalProgress(plan.id);
+  const local = plan.items.some((i: any) => i.local);
+  const remote = plan.items.filter((i: any) => !i.local && i.action === "new").length;
   const calls = plan.items.filter((i: any) => i.action === "new").length;
 
   const run = async () => {
@@ -331,14 +335,16 @@ function PlanDialog({ request, onClose }: { request: { plan: any; threadId?: str
       <div className="dialog plan">
         <div className="dialog-head">
           <h2>Run plan</h2>
-          {plan.provider === "mock" && <ProviderBadge provider="mock" />}
+          <ProviderBadge provider={plan.provider} />
         </div>
         <p className="plan-summary">{planSummary(plan)}</p>
         <p className="muted small">
-          {plan.provider === "mock"
-            ? "Provider: local simulation — no network, no cost. Results are labelled “Simulation”."
-            : <>Provider: BytePlus ModelArk · {plan.region}. These are request counts, not a bill; see <a href="https://docs.byteplus.com/en/docs/modelark/model-pricing" target="_blank" rel="noreferrer">ModelArk pricing</a>.</>}
-          {plan.provider !== "mock" && !app.hasKey[plan.region] && <b className="warn"> No API key is saved for this region.</b>}
+          {local && <>Ideogram runs on this Mac without an API key. </>}
+          {remote > 0 && (plan.provider === "mock"
+            ? "BytePlus steps use offline simulation."
+            : <>BytePlus ModelArk · {plan.region} · {requests(remote)}. <a href="https://docs.byteplus.com/en/docs/modelark/model-pricing" target="_blank" rel="noreferrer">Pricing</a></>)}
+          {local && remote > 0 && plan.provider === "modelark" && <b className="warn"> This run also sends data to BytePlus. Connected cloud nodes can upload local images and prompts.</b>}
+          {remote > 0 && plan.provider === "modelark" && !app.hasKey[plan.region] && <b className="warn"> No API key is saved for this region.</b>}
         </p>
         {notice && <div className="notice">{notice}</div>}
         <ul className="plan-items">
@@ -358,7 +364,7 @@ function PlanDialog({ request, onClose }: { request: { plan: any; threadId?: str
                   {it.refs.map((r: any, i: number) => r.from === "asset"
                     ? <span key={i} className="ref-chip"><Thumb id={r.assetId} className="thumb tiny" /> Reference {i + 1}</span>
                     : <span key={i} className="ref-chip">Reference {i + 1}: output of an earlier node</span>)}
-                  {it.pixelSize && <span className="chip strong">Sent as {it.pixelSize} px</span>}
+                  {it.pixelSize && <span className="chip strong">{it.local ? "Output" : "Sent as"} {it.pixelSize} px</span>}
                   {Object.entries(it.settings).map(([k, v]) => <span key={k} className="chip">{SETTING_LABEL[k] ?? k}: {VALUE_LABEL[v as string] ?? (v as string)}</span>)}
                 </div>
                 {res && res.status !== "reused" && (
@@ -377,8 +383,8 @@ function PlanDialog({ request, onClose }: { request: { plan: any; threadId?: str
             </button>
           </>}
           {phase === "running" && <>
-            <span className="spinner" aria-hidden /> <span>Running… nodes execute one after another.</span>
-            <button className="btn" onClick={() => rpc("run_cancel", { runId: plan.id })} title="Stops the remaining nodes; a request that already started is not refunded">Stop the rest</button>
+            <span className="spinner" aria-hidden /> <span>{localJob?.message ?? "Running nodes in order…"}</span>
+            <button className="btn" onClick={() => rpc("run_cancel", { runId: plan.id })} title="Stops the remaining nodes; a request that already started is not refunded">{local ? "Stop run" : "Stop the rest"}</button>
           </>}
           {phase === "done" && <button className="btn primary" onClick={() => onClose(!!result)}>Close</button>}
         </div>

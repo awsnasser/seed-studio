@@ -1,0 +1,6 @@
+# Isolated Apple Silicon runtime. No torch, remote model code or cloud SDK.
+mlx==0.30.6
+numpy>=2.2,<3
+Pillow>=12.1,<13
+tokenizers==0.23.2
+certifi>=2025.11.12

@@ -1619,3 +1619,136 @@ async fn videos_keep_their_planned_connection_when_settings_change() {
     assert!(pending["pollNote"].as_str().unwrap().contains("connection"));
     assert!(seen.0.lock().unwrap().is_empty(), "another connection must not receive the task ID");
 }
+
+// This subprocess fixture exercises the actual desktop IPC path without weights,
+// a GPU, a server or provider keys. It returns a fixture PNG, never an AI image.
+fn local_fixture(core: &mut Core, dir: &std::path::Path) {
+    use std::fs;
+    let root = dir.join("local/ideogram46");
+    fs::create_dir_all(root.join("model")).unwrap();
+    fs::create_dir_all(root.join("venv/bin")).unwrap();
+    let python = std::process::Command::new("python3").args(["-c", "import sys;print(sys.executable)"]).output().unwrap();
+    std::os::unix::fs::symlink(String::from_utf8(python.stdout).unwrap().trim(), root.join("venv/bin/python3")).unwrap();
+    let mut files = json!({});
+    for i in 0..20 {
+        let name = format!("file-{i}");
+        fs::write(root.join("model").join(&name), b"test").unwrap();
+        files[name] = json!(4);
+    }
+    fs::write(root.join("verified.json"), json!({"revision":"11dc4468b60da7dc339d8696c8ddfe59da70c441","files":files}).to_string()).unwrap();
+    core.local.resources = Some(dir.to_owned());
+    image::RgbImage::new(64, 64).save(root.join("fixture.png")).unwrap();
+    fs::write(dir.join("worker.py"), r#"
+import json, os, sys, time
+from pathlib import Path
+assert sys.argv[1] == "render" and os.getenv("HF_HUB_OFFLINE") == "1"
+job = Path(sys.argv[3])
+request = json.loads((job / "request.json").read_text(encoding="utf-8"))
+assert request["settings"]["aspect"] == "9:16"
+assert request["settings"]["steps"] == "draft"
+assert request["settings"]["size"] == "2 MP"
+assert request["references"] == len(list(job.glob("ref-*")))
+assert "background" not in request["settings"]
+print('{"message":"Rendering","fraction":0.4}', flush=True)
+if request["prompt"] == "fail":
+    print('{"error":"GPU unavailable"}')
+    sys.exit(1)
+if request["prompt"] == "wait":
+    time.sleep(15)
+data = job / "ref-0" if request["references"] else Path("fixture.png")
+(job / "output.png").write_bytes(data.read_bytes())
+"#).unwrap();
+}
+
+#[tokio::test]
+async fn local_setup_requires_acceptance_and_never_falls_back() {
+    let (core, p, _) = fixture_project().await;
+    assert_eq!(fail(&core, "local_install", json!({"accepted":false})).await, "local_engine");
+    assert_eq!(call(&core, "local_status", json!({})).await["ready"], false);
+    let key = seed_studio_lib::local::KEY;
+    assert_eq!(fail(&core,"setting_set",json!({"key":format!("endpoint:{key}"),"value":"ep-test"})).await, "bad_args");
+    patch(&core,&p,json!([{"op":"setNodeData","nodeId":"day-image","changes":{"modelKey":key}}])).await.unwrap();
+    let blocked = plan(&core,&p,json!(["day-image"]),false).await;
+    assert_eq!(blocked["provider"],"local");
+    assert_eq!(blocked["blocked"],1);
+    assert_eq!(blocked["items"][0]["settings"]["size"],"1 MP");
+    assert_eq!(blocked["items"][0]["settings"]["steps"],"standard");
+    assert_eq!(fail(&core,"run_execute",json!({"planId":blocked["id"]})).await,"plan_blocked");
+    assert_eq!(core.catalog.max_refs(key),4);
+    for invalid in [json!({"steps":"30"}),json!({"size":"4K"}),json!({"background":"opaque"})] {
+        assert!(patch(&core,&p,json!([{"op":"setNodeData","nodeId":"day-image","changes":{"settings":invalid}}])).await.is_err());
+    }
+    patch(&core,&p,json!([{"op":"setNodeData","nodeId":"day-image","changes":{"modelKey":"seedream-5.5"}}])).await.unwrap();
+    let restored = plan(&core,&p,json!(["day-image"]),false).await;
+    assert_eq!(restored["blocked"],0);
+    assert!(restored["items"][0]["settings"]["steps"].is_null());
+    assert!(core.mock.image_log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn local_ipc_chat_edit_versions_reuse_and_isolated_failures() {
+    let dir = temp_dir();
+    let mut core = open(&dir);
+    local_fixture(&mut core, &dir);
+    let p = call(&core,"project_create",json!({"name":"Local"})).await["id"].clone();
+    let t = call(&core,"threads_list",json!({"projectId":p})).await[0]["id"].clone();
+    let app = call(&core,"setting_set",json!({"key":"image_model","value":"ideogram-4.6-local"})).await;
+    assert_eq!(app["providerMode"],"modelark");
+    assert_eq!(app["local"]["ready"],true);
+    let args = json!({"projectId":p,"threadId":t,"prompt":"مكتبة على البحر","settings":{"steps":"draft","size":"2 MP","aspect":"9:16"}});
+    let mut previous = Value::Null;
+    for prompt in ["مكتبة على البحر","edit","fail","wait"] {
+        let mut input = args.clone();
+        input["prompt"] = json!(prompt);
+        input["refAssetId"] = previous.clone();
+        let flow = call(&core,"chat_image_flow",input).await;
+        let id = flow["plan"]["id"].as_str().unwrap();
+        let run = call(&core,"run_execute",json!({"planId":id,"threadId":t}));
+        if prompt == "wait" {
+            let stop = async { tokio::time::sleep(std::time::Duration::from_millis(210)).await; core.cancel(id); };
+            let (r,_) = tokio::join!(run, stop);
+            assert_eq!(r["status"],"cancelled");
+            continue;
+        }
+        let r = run.await;
+        if prompt == "fail" {
+            assert_eq!(r["results"][0]["error"],"GPU unavailable");
+            continue;
+        }
+        assert_eq!(r["status"],"completed","{r}");
+        let a = call(&core,"assets_list",json!({"projectId":p})).await[0].clone();
+        assert_eq!(a["provider"],"local");
+        assert_eq!(a["modelId"],seed_studio_lib::local::MODEL);
+        if !previous.is_null() { assert_eq!(a["parentAssetIds"],json!([previous])); }
+        previous = a["id"].clone();
+        let ids = json!([flow["nodeId"]]);
+        assert_eq!(plan(&core,p.as_str().unwrap(),ids.clone(),false).await["reused"],1);
+        assert_eq!(plan(&core,p.as_str().unwrap(),ids,true).await["newImages"],1);
+        assert_eq!(fail(&core,"run_execute",json!({"planId":id})).await,"run_already_started");
+    }
+    assert_eq!(call(&core,"gen_stats",json!({"projectId":p})).await["project"]["images"],0);
+    assert!(core.mock.image_log.lock().unwrap().is_empty());
+    assert!(!std::fs::read_dir(dir.join("local/ideogram46")).unwrap()
+        .any(|e| e.unwrap().file_name().to_string_lossy().starts_with("job-")));
+    assert_eq!(call(&core,"assets_list",json!({"projectId":p})).await.as_array().unwrap().len(),2);
+}
+
+#[tokio::test]
+async fn local_mixed_canvas_batch_keeps_each_provider() {
+    let (mut core,p,dir) = fixture_project().await;
+    local_fixture(&mut core,&dir);
+    patch(&core,&p,json!([
+        {"op":"setNodeData","nodeId":"day-image","changes":{"modelKey":"ideogram-4.6-local"}},
+        {"op":"setNodeData","nodeId":"day-image","changes":{"settings":{"size":"2 MP","aspect":"9:16","steps":"draft"}}},
+        {"op":"connect","source":"day-image","target":"night-image","targetHandle":"refs"}
+    ])).await.unwrap();
+    let batch = plan(&core,&p,json!(["night-image"]),false).await;
+    assert_eq!(batch["items"][0]["local"],true);
+    assert_eq!(batch["items"][1]["local"],false);
+    let r = call(&core,"run_execute",json!({"planId":batch["id"]})).await;
+    assert_eq!(r["status"],"completed","{r}");
+    let results = canvas(&core,&p).await["results"].clone();
+    assert_eq!(results["day-image"]["provider"],"local");
+    assert_eq!(results["night-image"]["provider"],"mock");
+    assert_eq!(core.mock.image_log.lock().unwrap().len(),1);
+}
